@@ -1,0 +1,432 @@
+// ================================
+// KONFIGURASI - Sesuaikan dengan ID file Anda
+// ================================
+
+const CONFIG = {
+  SPREADSHEET_ID: '1u-mZGy2d3-dzT1kDmz6f6XKPmWPjXi7LssNLglNWTQ4', // ID Google Sheet untuk database
+  TEMPLATE_DOC_ID: '1zt3QSlg9JdQ_exBs6ipeM1iNqNrZ7kcFah-TylXyAco', // ID Google Docs template sertifikat
+  DRIVE_FOLDER_ID: '14G0hMHfbE7ErVrRNrIp8r659kC9AbgAv', // ID folder untuk menyimpan PDF
+  ADMIN_USERNAME: 'admin',
+  ADMIN_PASSWORD: 'password123'
+};
+
+// ================================
+// FUNGSI UTAMA WEB APP
+// ================================
+
+function doGet() {
+  return HtmlService.createTemplateFromFile('index')
+    .evaluate()
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+function include(filename) {
+  return HtmlService.createHtmlOutputFromFile(filename).getContent();
+}
+
+// ================================
+// FUNGSI DATABASE (GOOGLE SHEETS)
+// ================================
+
+function initializeSheet() {
+  const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  
+  // Sheet untuk data siswa
+  let studentsSheet = ss.getSheetByName('Students');
+  if (!studentsSheet) {
+    studentsSheet = ss.insertSheet('Students');
+    studentsSheet.getRange('A1:G1').setValues([['No', 'Nama', 'Email', 'Kelas', 'Tanggal', 'Status', 'Tanggal Pengiriman']]);
+    studentsSheet.getRange('A1:G1').setFontWeight('bold');
+  }
+  
+  // Sheet untuk admin (opsional - bisa hardcode di CONFIG)
+  let adminSheet = ss.getSheetByName('Admin');
+  if (!adminSheet) {
+    adminSheet = ss.insertSheet('Admin');
+    adminSheet.getRange('A1:B1').setValues([['Username', 'Password']]);
+    adminSheet.getRange('A2:B2').setValues([[CONFIG.ADMIN_USERNAME, CONFIG.ADMIN_PASSWORD]]);
+    adminSheet.getRange('A1:B1').setFontWeight('bold');
+  }
+  
+  return ss;
+}
+
+// ================================
+// FUNGSI UNTUK USER SUBMISSION
+// ================================
+
+function submitStudentData(data) {
+  try {
+    const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName('Students');
+    
+    if (!sheet) {
+      initializeSheet();
+    }
+    
+    const lastRow = sheet.getLastRow();
+    const nextNo = lastRow > 1 ? lastRow : 1;
+    
+    const newRow = [
+      nextNo,
+      data.nama,
+      data.email,
+      data.kelas,
+      data.tanggal,
+      'pending',
+      '' // Tanggal pengiriman kosong dulu
+    ];
+    
+    sheet.appendRow(newRow);
+    
+    return {
+      success: true,
+      message: 'Data berhasil dikirim, sertifikat akan dikirimkan ke email Anda setelah diverifikasi admin.'
+    };
+    
+  } catch (error) {
+    console.error('Error submitting data:', error);
+    return {
+      success: false,
+      message: 'Terjadi kesalahan saat mengirim data. Silakan coba lagi.'
+    };
+  }
+}
+
+// ================================
+// FUNGSI ADMIN LOGIN
+// ================================
+
+function adminLogin(username, password) {
+  try {
+    // Simple hardcoded check (bisa diganti dengan database)
+    if (username === CONFIG.ADMIN_USERNAME && password === CONFIG.ADMIN_PASSWORD) {
+      return {
+        success: true,
+        message: 'Login berhasil'
+      };
+    } else {
+      return {
+        success: false,
+        message: 'Username atau password salah'
+      };
+    }
+  } catch (error) {
+    console.error('Error during login:', error);
+    return {
+      success: false,
+      message: 'Terjadi kesalahan saat login'
+    };
+  }
+}
+
+// ================================
+// FUNGSI GET DATA SISWA
+// ================================
+
+// ================================
+// FUNGSI GET DATA SISWA
+// ================================
+
+function getStudentsData(filterStatus = 'all') {
+  try {
+    const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName('Students');
+    
+    if (!sheet || sheet.getLastRow() < 2) {
+      return [];
+    }
+    
+    const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, 7).getValues();
+    
+    // Konversi data, format tanggal dengan benar
+    let students = data.map((row, index) => {
+      // Cek apakah kolom tanggal adalah objek Date yang valid
+      const tanggalValue = row[4];
+      const formattedDate = (tanggalValue instanceof Date) 
+        ? Utilities.formatDate(tanggalValue, Session.getScriptTimeZone(), 'yyyy-MM-dd') 
+        : tanggalValue; // Jika bukan date, gunakan nilai aslinya
+
+      return {
+        rowIndex: index + 2,
+        no: row[0],
+        nama: row[1],
+        email: row[2],
+        kelas: row[3],
+        tanggal: formattedDate, // Gunakan tanggal yang sudah diformat
+        status: row[5],
+        tanggalPengiriman: row[6]
+      };
+    });
+    
+    // Filter berdasarkan status
+    if (filterStatus !== 'all') {
+      students = students.filter(student => student.status === filterStatus);
+    }
+    
+    return students;
+  } catch (error) {
+    console.error('Error getting students data:', error);
+    return [];
+  }
+}
+
+// ================================
+// FUNGSI APPROVE & GENERATE SERTIFIKAT
+// ================================
+
+function approveStudent(rowIndex) {
+  try {
+    const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName('Students');
+    
+    // Get student data
+    const studentData = sheet.getRange(rowIndex, 1, 1, 7).getValues()[0];
+    const [no, nama, email, kelas, tanggal, status, tanggalPengiriman] = studentData;
+    
+    if (status === 'approved') {
+      return {
+        success: false,
+        message: 'Data sudah di-approve sebelumnya'
+      };
+    }
+    
+    // Generate certificate
+    const certificateResult = generateCertificate({
+      nama: nama,
+      kelas: kelas,
+      tanggal: tanggal
+    });
+    
+    if (!certificateResult.success) {
+      return certificateResult;
+    }
+    
+    // Send email with certificate
+    const emailResult = sendCertificateEmail(email, nama, certificateResult.pdfBlob);
+    
+    if (!emailResult.success) {
+      return emailResult;
+    }
+    
+    // Update status to approved and set timestamp
+    const now = new Date().toLocaleString('id-ID');
+    sheet.getRange(rowIndex, 6).setValue('approved'); // Status
+    sheet.getRange(rowIndex, 7).setValue(now); // Tanggal pengiriman
+    
+    return {
+      success: true,
+      message: `Sertifikat berhasil digenerate dan dikirim ke ${email}`
+    };
+    
+  } catch (error) {
+    console.error('Error approving student:', error);
+    return {
+      success: false,
+      message: 'Terjadi kesalahan saat approve data'
+    };
+  }
+}
+
+// ================================
+// FUNGSI GENERATE CERTIFICATE
+// ================================
+
+function generateCertificate(studentData) {
+  try {
+    const templateFile = DriveApp.getFileById(CONFIG.TEMPLATE_DOC_ID);
+    const folder = DriveApp.getFolderById(CONFIG.DRIVE_FOLDER_ID);
+    const fileName = `Sertifikat_${studentData.nama}_${new Date().getTime()}`;
+
+    // Buat salinan dari template presentasi
+    const copiedFile = templateFile.makeCopy(fileName, folder);
+    const presentation = SlidesApp.openById(copiedFile.getId());
+    
+    // Ganti placeholder di setiap slide
+    const slides = presentation.getSlides();
+    slides.forEach(slide => {
+      slide.replaceAllText('{{NAMA}}', studentData.nama);
+      slide.replaceAllText('{{KELAS}}', studentData.kelas);
+      // Format tanggal agar lebih rapi di sertifikat
+      const displayDate = new Date(studentData.tanggal).toLocaleDateString('id-ID', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric'
+      });
+      slide.replaceAllText('{{TANGGAL}}', displayDate);
+    });
+
+    presentation.saveAndClose();
+
+    // Konversi ke PDF
+    const pdfBlob = copiedFile.getAs('application/pdf');
+    pdfBlob.setName(`${fileName}.pdf`);
+    const pdfFile = folder.createFile(pdfBlob);
+
+    // Hapus file slide sementara yang sudah disalin
+    DriveApp.getFileById(copiedFile.getId()).setTrashed(true);
+
+    return {
+      success: true,
+      pdfBlob: pdfBlob,
+      pdfFile: pdfFile
+    };
+  } catch (error) {
+    console.error('Error generating certificate:', error);
+    return {
+      success: false,
+      message: 'Terjadi kesalahan saat generate sertifikat. Pastikan ID Template benar.'
+    };
+  }
+}
+// ================================
+// FUNGSI SEND EMAIL
+// ================================
+
+function sendCertificateEmail(email, nama, pdfBlob) {
+  try {
+    const subject = 'Sertifikat Partisipasi / Kelulusan';
+    const body = `
+      Selamat ${nama}!
+      
+      Terima kasih atas partisipasi Anda. Terlampir adalah sertifikat yang telah Anda peroleh.
+      
+      Selamat dan sukses selalu!
+      
+      Salam hormat,
+      Tim Administrasi
+    `;
+    
+    const options = {
+      attachments: [pdfBlob]
+    };
+    
+    MailApp.sendEmail(email, subject, body, options);
+    
+    return {
+      success: true,
+      message: 'Email berhasil dikirim'
+    };
+    
+  } catch (error) {
+    console.error('Error sending email:', error);
+    return {
+      success: false,
+      message: 'Terjadi kesalahan saat mengirim email'
+    };
+  }
+}
+
+// ================================
+// FUNGSI UTILITAS
+// ================================
+
+function testConfig() {
+  // Fungsi untuk test konfigurasi
+  try {
+    const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+    const slide = DriveApp.getFileById(CONFIG.TEMPLATE_SLIDE_ID);
+    const folder = DriveApp.getFolderById(CONFIG.DRIVE_FOLDER_ID);
+    
+    return {
+      success: true,
+      message: 'Konfigurasi valid',
+      details: {
+        spreadsheet: ss.getName(),
+        template: slide.getName(),
+        folder: folder.getName()
+      }
+    };
+  } catch (error) {
+    return {
+      success: false,
+      message: 'Konfigurasi error: ' + error.toString()
+    };
+  }
+}
+
+// ================================
+// FUNGSI TAMBAHAN UNTUK GOOGLE SLIDES
+// ================================
+
+function previewTemplate() {
+  // Fungsi untuk preview template dengan data sample
+  try {
+    const sampleData = {
+      nama: "CONTOH NAMA SISWA",
+      kelas: "XII IPA 1", 
+      tanggal: "15 Desember 2024"
+    };
+    
+    const result = generateCertificate(sampleData);
+    
+    if (result.success) {
+      return {
+        success: true,
+        message: 'Preview berhasil dibuat',
+        fileUrl: result.pdfFile.getUrl()
+      };
+    } else {
+      return result;
+    }
+    
+  } catch (error) {
+    return {
+      success: false,
+      message: 'Error creating preview: ' + error.toString()
+    };
+  }
+}
+
+function getTemplateInfo() {
+  // Fungsi untuk mendapatkan info template slides
+  try {
+    const presentation = SlidesApp.openById(CONFIG.TEMPLATE_SLIDE_ID);
+    const slides = presentation.getSlides();
+    
+    let placeholders = [];
+    
+    slides.forEach((slide, slideIndex) => {
+      slide.getPageElements().forEach(element => {
+        const elementType = element.getPageElementType();
+        if (elementType === SlidesApp.PageElementType.SHAPE) {
+          const shape = element.asShape();
+          if (shape.getText) {
+            const text = shape.getText().asString();
+            if (text.includes('{{') && text.includes('}}')) {
+              placeholders.push({
+                slide: slideIndex + 1,
+                text: text,
+                type: 'shape'
+              });
+            }
+          }
+        } else if (elementType === SlidesApp.PageElementType.TEXT_BOX) {
+          const textBox = element.asTextBox();
+          if (textBox.getText) {
+            const text = textBox.getText().asString();
+            if (text.includes('{{') && text.includes('}}')) {
+              placeholders.push({
+                slide: slideIndex + 1,
+                text: text,
+                type: 'textbox'
+              });
+            }
+          }
+        }
+      });
+    });
+    
+    return {
+      success: true,
+      slideCount: slides.length,
+      placeholders: placeholders
+    };
+    
+  } catch (error) {
+    return {
+      success: false,
+      message: 'Error reading template: ' + error.toString()
+    };
+  }
+}

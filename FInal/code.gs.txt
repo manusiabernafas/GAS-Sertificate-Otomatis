@@ -1,0 +1,467 @@
+// ================================
+// KONFIGURASI - Sesuaikan dengan ID file Anda
+// ================================
+
+const CONFIG = {
+  SPREADSHEET_ID: '1u-mZGy2d3-dzT1kDmz6f6XKPmWPjXi7LssNLglNWTQ4', // ID Google Sheet untuk database
+  TEMPLATE_DOC_ID: '1zt3QSlg9JdQ_exBs6ipeM1iNqNrZ7kcFah-TylXyAco', // ID Google Docs template sertifikat
+  DRIVE_FOLDER_ID: '14G0hMHfbE7ErVrRNrIp8r659kC9AbgAv', // ID folder untuk menyimpan PDF
+  ADMIN_USERNAME: 'admin',
+  ADMIN_PASSWORD: 'password123'
+};
+
+// ================================
+// FUNGSI UTAMA WEB APP
+// ================================
+
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile("index")
+    .setTitle("SERTIFIKAT")
+    .addMetaTag("viewport", "width=device-width, initial-scale=1.0")
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
+    .setFaviconUrl('https://png.pngtree.com/png-vector/20221009/ourmid/pngtree-golden-ribbon-certified-badge-stamp-png-image_6291812.png');
+}
+
+function include(filename) {
+  return HtmlService.createHtmlOutputFromFile(filename).getContent();
+}
+
+// ================================
+// FUNGSI BARU: MANAJEMEN STATUS PENDAFTARAN
+// ================================
+
+/**
+ * Mengatur status pendaftaran (dibuka/ditutup).
+ * @param {boolean} isOpen - True jika pendaftaran dibuka, false jika ditutup.
+ * @returns {object} Hasil operasi.
+ */
+function setRegistrationStatus(isOpen) {
+  try {
+    PropertiesService.getScriptProperties().setProperty('registrationOpen', isOpen);
+    return { success: true, message: `Pendaftaran berhasil ${isOpen ? 'DIBUKA' : 'DITUTUP'}.` };
+  } catch (e) {
+    return { success: false, message: 'Gagal mengubah status pendaftaran.' };
+  }
+}
+
+/**
+ * Mendapatkan status pendaftaran saat ini.
+ * @returns {object} Status pendaftaran saat ini.
+ */
+function getRegistrationStatus() {
+  try {
+    const status = PropertiesService.getScriptProperties().getProperty('registrationOpen');
+    // Defaultnya pendaftaran dibuka jika properti belum pernah diatur
+    const isOpen = (status === null) ? true : (status === 'true');
+    return { success: true, isOpen: isOpen };
+  } catch (e) {
+    return { success: false, isOpen: false, message: 'Gagal mengambil status pendaftaran.' };
+  }
+}
+
+
+// ================================
+// FUNGSI DATABASE (GOOGLE SHEETS)
+// ================================
+
+function initializeSheet() {
+  const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  // Sheet untuk data siswa
+  let studentsSheet = ss.getSheetByName('Students');
+  if (!studentsSheet) {
+    studentsSheet = ss.insertSheet('Students');
+    studentsSheet.getRange('A1:H1').setValues([['No', 'NISN', 'Nama', 'Email', 'Kelas', 'Tanggal', 'Status', 'Tanggal Pengiriman']]);
+    studentsSheet.getRange('A1:H1').setFontWeight('bold');
+  }
+  
+  // Sheet untuk master data siswa (untuk lookup NISN)
+  let masterSheet = ss.getSheetByName('MasterSiswa');
+  if(!masterSheet) {
+    masterSheet = ss.insertSheet('MasterSiswa');
+    masterSheet.getRange('A1:B1').setValues([['NISN', 'NamaLengkap']]);
+    masterSheet.getRange('A1:B1').setFontWeight('bold');
+    // Contoh data
+    masterSheet.getRange('A2:B3').setValues([['12345', 'Budi Sanjaya'], ['67890', 'Citra Lestari']]);
+  }
+}
+
+
+// ================================
+// FUNGSI UNTUK USER SUBMISSION
+// ================================
+function getStudentNameByNisn(nisn) {
+  try {
+    // MODIFIKASI: Cek status pendaftaran dulu
+    const regStatus = getRegistrationStatus();
+    if (!regStatus.isOpen) {
+      return { success: true, registrationOpen: false, studentName: null };
+    }
+
+    const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName('MasterSiswa');
+    if (!sheet) return { success: true, registrationOpen: true, studentName: null };
+
+    const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getValues();
+    const student = data.find(row => row[0].toString() === nisn.toString());
+
+    return { 
+      success: true, 
+      registrationOpen: true, 
+      studentName: student ? student[1] : null 
+    };
+  } catch (e) {
+    console.error("Error in getStudentNameByNisn: ", e);
+    return { success: false, message: e.message };
+  }
+}
+
+
+function submitStudentData(data) {
+  try {
+    // MODIFIKASI: Cek status pendaftaran sebelum submit
+    const regStatus = getRegistrationStatus();
+    if (!regStatus.isOpen) {
+      return { success: false, message: 'Pendaftaran saat ini sedang ditutup oleh administrator.' };
+    }
+
+    const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+    let sheet = ss.getSheetByName('Students');
+    if (!sheet) {
+      initializeSheet();
+      sheet = ss.getSheetByName('Students');
+    }
+    
+    const nextNo = sheet.getLastRow();
+    
+    const newRow = [
+      nextNo,
+      data.nisn, 
+      data.nama,
+      data.email,
+      data.kelas,
+      data.tanggal,
+      'pending',
+      '' 
+    ];
+    sheet.appendRow(newRow);
+    
+    return {
+      success: true,
+      message: 'Data berhasil dikirim, sertifikat akan dikirimkan ke email Anda setelah diverifikasi admin.'
+    };
+    
+  } catch (error) {
+    console.error('Error submitting data:', error);
+    return {
+      success: false,
+      message: 'Terjadi kesalahan saat mengirim data. Silakan coba lagi.'
+    };
+  }
+}
+
+// ================================
+// FUNGSI ADMIN & SESSION
+// ================================
+function adminLogin(username, password) {
+  try {
+    if (username === CONFIG.ADMIN_USERNAME && password === CONFIG.ADMIN_PASSWORD) {
+      const token = Utilities.getUuid();
+      PropertiesService.getScriptProperties().setProperty(token, 'active');
+      return {
+        success: true,
+        message: 'Login berhasil',
+        token: token
+      };
+    } else {
+      return {
+        success: false,
+        message: 'Username atau password salah'
+      };
+    }
+  } catch (error) {
+    return { success: false, message: 'Terjadi kesalahan saat login' };
+  }
+}
+
+function checkAdminSession(token) {
+  const session = PropertiesService.getScriptProperties().getProperty(token);
+  return { isLoggedIn: session === 'active' };
+}
+
+function adminLogout(token) {
+   PropertiesService.getScriptProperties().deleteProperty(token);
+}
+
+
+// ================================
+// FUNGSI GET DATA SISWA
+// ================================
+function getStudentsData(filterStatus = 'all') {
+  try {
+    const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName('Students');
+    
+    if (!sheet || sheet.getLastRow() < 2) { // return empty if no data rows
+      return [];
+    }
+    
+    // Header: No, NISN, Nama, Email, Kelas, Tanggal, Status, Tgl Kirim
+    const dataRange = sheet.getRange(2, 1, sheet.getLastRow() - 1, 8);
+    const data = dataRange.getValues();
+
+    let students = data.map((row, index) => {
+      const tanggalValue = row[5];
+      const formattedDate = (tanggalValue instanceof Date) 
+        ? Utilities.formatDate(tanggalValue, Session.getScriptTimeZone(), 'yyyy-MM-dd') 
+        : tanggalValue; 
+      
+      return {
+        rowIndex: index + 2, // Index baris aktual di spreadsheet
+        no: row[0],
+        nisn: row[1],
+        nama: row[2],
+        email: row[3],
+        kelas: row[4],
+        tanggal: formattedDate,
+        status: row[6],
+        tanggalPengiriman: row[7] || '-'
+      };
+    });
+    
+    if (filterStatus !== 'all') {
+      students = students.filter(student => student.status === filterStatus);
+    }
+    
+    return students;
+  } catch (error) {
+    console.error('Error getting students data:', error);
+    return [];
+  }
+}
+
+// ================================
+// FUNGSI APPROVE & GENERATE SERTIFIKAT (BARU)
+// ================================
+
+function approveSelectedStudents(rowIndexes) {
+  if (!rowIndexes || rowIndexes.length === 0) {
+    return { success: false, message: 'Tidak ada siswa yang dipilih.' };
+  }
+
+  let successCount = 0;
+  let failureCount = 0;
+  let errors = [];
+  
+  const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  const sheet = ss.getSheetByName('Students');
+
+  rowIndexes.forEach(rowIndex => {
+    try {
+      const studentData = sheet.getRange(rowIndex, 1, 1, 8).getValues()[0];
+      const [no, nisn, nama, email, kelas, tanggal, status, tanggalPengiriman] = studentData;
+      
+      if (status !== 'approved') {
+        const certificateResult = generateCertificate({
+            nama: nama,
+            kelas: kelas,
+            tanggal: tanggal,
+            nisn: nisn
+        });
+
+        if (certificateResult.success) {
+          const emailResult = sendCertificateEmail(email, nama, certificateResult.pdfBlob);
+          if (emailResult.success) {
+            const now = new Date().toLocaleString('id-ID', { timeZone: "Asia/Jakarta" });
+            sheet.getRange(rowIndex, 7).setValue('approved'); // Status
+            sheet.getRange(rowIndex, 8).setValue(now); // Tanggal pengiriman
+            successCount++;
+          } else {
+            failureCount++;
+            errors.push(`Gagal kirim email ke ${nama} (${email}).`);
+          }
+        } else {
+          failureCount++;
+          errors.push(`Gagal membuat sertifikat untuk ${nama}.`);
+        }
+      }
+    } catch (e) {
+      failureCount++;
+      errors.push(`Error pada baris ${rowIndex}: ${e.message}`);
+      console.error(`Error processing row ${rowIndex}:`, e);
+    }
+  });
+  
+  let message = `${successCount} sertifikat berhasil diproses.`;
+  if(failureCount > 0){
+    message += ` ${failureCount} gagal. Detail: ${errors.join(', ')}`;
+  }
+
+  return {
+    success: successCount > 0,
+    message: message
+  };
+}
+
+
+// ================================
+// FUNGSI GENERATE CERTIFICATE (VERSI GOOGLE SLIDES)
+// ================================
+
+function generateCertificate(studentData) {
+  try {
+    const templateFile = DriveApp.getFileById(CONFIG.TEMPLATE_DOC_ID);
+    const folder = DriveApp.getFolderById(CONFIG.DRIVE_FOLDER_ID);
+    const fileName = `Sertifikat_${studentData.nama}_${new Date().getTime()}`;
+
+    // Buat salinan dari template presentasi (Google Slides)
+    const copiedFile = templateFile.makeCopy(fileName, folder);
+    const presentation = SlidesApp.openById(copiedFile.getId());
+    
+    // Ganti placeholder di setiap slide
+    const slides = presentation.getSlides();
+    slides.forEach(slide => {
+      slide.replaceAllText('{{NAMA}}', studentData.nama);
+      slide.replaceAllText('{{NISN}}', studentData.nisn);
+      slide.replaceAllText('{{KELAS}}', studentData.kelas);
+      
+      // Format tanggal agar lebih rapi di sertifikat
+      const displayDate = new Date(studentData.tanggal).toLocaleDateString('id-ID', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric'
+      });
+      slide.replaceAllText('{{TANGGAL}}', displayDate);
+    });
+    
+    presentation.saveAndClose();
+
+    // Konversi ke PDF
+    const pdfBlob = copiedFile.getAs('application/pdf');
+    pdfBlob.setName(`${fileName}.pdf`);
+    const pdfFile = folder.createFile(pdfBlob);
+    
+    // Hapus file slide sementara yang sudah disalin
+    DriveApp.getFileById(copiedFile.getId()).setTrashed(true);
+    
+    return {
+      success: true,
+      pdfBlob: pdfBlob,
+      pdfFile: pdfFile
+    };
+  } catch (error) {
+    console.error('Error generating certificate:', error);
+    return {
+      success: false,
+      message: 'Terjadi kesalahan saat generate sertifikat. Pastikan ID Template benar dan merupakan file Google Slides.'
+    };
+  }
+}
+
+// ================================
+// FUNGSI SEND EMAIL
+// ================================
+
+function sendCertificateEmail(email, nama, pdfBlob) {
+  try {
+    const subject = 'Sertifikat Partisipasi / Kelulusan';
+    const body = `
+      Selamat ${nama}!
+      
+      Terima kasih atas partisipasi Anda.
+      Terlampir adalah sertifikat yang telah Anda peroleh.
+      
+      Selamat dan sukses selalu!
+      Salam hormat,
+      Tim Administrasi
+    `;
+    const options = {
+      attachments: [pdfBlob]
+    };
+    
+    MailApp.sendEmail(email, subject, body, options);
+    
+    return {
+      success: true,
+      message: 'Email berhasil dikirim'
+    };
+  } catch (error) {
+    console.error('Error sending email:', error);
+    return {
+      success: false,
+      message: 'Terjadi kesalahan saat mengirim email'
+    };
+  }
+}
+
+// =========================================================
+// FUNGSI PENOLAKAN
+// =========================================================
+
+function disapproveSelectedStudents(rowIndexes) {
+  if (!rowIndexes || rowIndexes.length === 0) {
+    return { success: false, message: 'Tidak ada siswa yang dipilih.' };
+  }
+
+  let successCount = 0;
+  let failureCount = 0;
+  
+  const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  const sheet = ss.getSheetByName('Students');
+  
+  rowIndexes.forEach(rowIndex => {
+    try {
+      const studentData = sheet.getRange(rowIndex, 1, 1, 8).getValues()[0];
+      const [no, nisn, nama, email, kelas, tanggal, status, tanggalPengiriman] = studentData;
+      
+      if (status === 'pending') {
+        const emailResult = sendDisapprovalEmail(email, nama);
+
+        if (emailResult.success) {
+          const now = new Date().toLocaleString('id-ID', { timeZone: "Asia/Jakarta" });
+         
+          sheet.getRange(rowIndex, 7).setValue('disapproved'); // Ubah status
+          sheet.getRange(rowIndex, 8).setValue(now); // Catat tanggal proses
+          successCount++;
+        } else {
+          failureCount++;
+        }
+      }
+    } catch (e) {
+      console.error(`Error processing row ${rowIndex} for disapproval:`, e);
+      failureCount++;
+    }
+  });
+  
+  let message = `${successCount} pendaftar berhasil ditolak.`;
+  if (failureCount > 0) {
+    message += ` ${failureCount} gagal diproses.`;
+  }
+
+  return {
+    success: successCount > 0,
+    message: message
+  };
+}
+
+function sendDisapprovalEmail(email, nama) {
+  try {
+    const subject = 'Informasi Pendaftaran Sertifikat';
+    const body = `
+      Yth. ${nama},
+      
+      Dengan berat hati kami informasikan bahwa pendaftaran Anda untuk mendapatkan sertifikat belum dapat kami setujui saat ini.
+      Jika Anda merasa ada kekeliruan atau memiliki pertanyaan lebih lanjut, silakan hubungi panitia atau administrator.
+      
+      Terima kasih atas pengertiannya.
+      Hormat kami,
+      Tim Administrasi
+    `;
+    
+    MailApp.sendEmail(email, subject, body);
+    
+    return { success: true, message: 'Email penolakan berhasil dikirim' };
+  } catch (error) {
+    console.error('Error sending disapproval email:', error);
+    return { success: false, message: 'Gagal mengirim email penolakan' };
+  }
+}
